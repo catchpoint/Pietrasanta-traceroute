@@ -1,5 +1,5 @@
 2026-11-30  Luca Sani  <luca.sani@logicmonitor.com> - 0.1.41
-	* Send RST to close tcpinsession
+	* Send RST to close tcpinsession. This allows a following tcp traceroute using the same source port to work
 	* Apply tune socket for udpinsession, so dontfrag is respected
 	* Use correct index for mtudisc and preserve err_str (F=) in tcpinsession dest replacement
 

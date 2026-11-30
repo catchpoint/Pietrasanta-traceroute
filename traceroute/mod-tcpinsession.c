@@ -95,8 +95,9 @@ static void close_tcp_session(int fd)
 {
     struct linger linger_opt;
 
-    // That combination of l_onoff and l_linger causes close() returns immediately, discards anything still queued, 
-    // and sends a RST instead of a FIN. The kernel drops the connection and does not put the port in TIME_WAIT.
+    // That combination of l_onoff and l_linger causes close() to immediately return, 
+    // and sends a RST instead of a FIN. The kernel drops the connection and does not
+    // put the port in TIME_WAIT/FIN_WAIT_2.
     linger_opt.l_onoff = 1;
     linger_opt.l_linger = 0;
     setsockopt(fd, SOL_SOCKET, SO_LINGER, &linger_opt, sizeof(linger_opt));
