@@ -189,16 +189,10 @@ static int udpinsession_init(const sockaddr_any* dest, unsigned int port_seq, si
         if(raw_sk[i] < 0)
             error_or_perm("raw udp socket");
 
+        tune_socket(raw_sk[i]);
         use_recverr(raw_sk[i]);
 
-        if(tos) {
-            int opt = tos;
-            if(setsockopt(raw_sk[i], SOL_IP, IP_TOS, &opt, sizeof(opt)) < 0)
-                error("setsockopt IP_TOS");
-        }
-
         add_poll(raw_sk[i], POLLIN | POLLERR);
-        bind_socket(raw_sk[i]);
 
         if(connect(raw_sk[i], &dest_addr[i].sa, (af == AF_INET) ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6)) < 0)
             error_or_perm("connect raw udp socket");
@@ -278,6 +272,9 @@ static void udpinsession_send_probe(probe* pb, int ttl, int probe_idx)
 
 static probe* udpinsession_check_reply(int sk, int err, sockaddr_any* from, char* buf, size_t len) 
 {
+    if(len < sizeof(struct udphdr)) // e.g. it happens when the interface returns error during mtudisc phase: there is no reply to parse
+        return NULL;
+
     // We should never receive back an UDP reply and even if we do, we can't map it back to the probe that triggered it because the original checksum is not there
     // Instead, we should receive ICMP DEST/PORT UNREACHABLE or similar
     if(!err)
