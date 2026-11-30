@@ -1172,10 +1172,9 @@ int main(int argc, char *argv[])
 
         // In recv_reply function this is the index of the probe that is used to look for local interface error, usually packet too big for the interface itself
         // This index is zero unless a first-hop is specified via the -f option, so the general formula to use is (first_hop - 1) * probes_per_hop;
-        // Note in particular that this is applied for all those modes that do *not* have a socket per probe, e.g. tcpinsession and udpinsession.
-        // The local interface error is triggered on the socket that sent the probe, but if that socket is common to all probes the 
-        // function that matches the reply with the probe looks for data into the reply, which in the case of local error does not exist at all, 
-        // so in case of mtudisc it falls back to (first_hop - 1) * probes_per_hop (see recv_reply in this file)
+        // This is necessary for MTU disc to properly work for all those modes that do *not* have a socket per probe, e.g. tcpinsession and udpinsession.
+        // Indeed those modes require to look the content of a reply to match the probe that triggered it, but the case of local error it does not exist at all.
+        // For those cases the probe used fallsback to (first_hop - 1) * probes_per_hop (see recv_reply in this file), so here we need to use that index.
         int probe_index_to_send = (first_hop - 1) * probes_per_hop;
             
         while(i <= MAX_MTU_RESENDS) {
