@@ -451,6 +451,7 @@ static void* printer(void* args)
             for(int i = last_probe-probes_per_hop; i < last_probe; i++, replace_idx++) {
                 tcpinsession_destination_probes[replace_idx].mtu = probes[i].mtu;
                 tcpinsession_destination_probes[replace_idx].mss = probes[i].mss;
+                strncpy(&(tcpinsession_destination_probes[replace_idx].err_str[0]), &(probes[i].err_str[0]), strlen(probes[i].err_str));
                 memcpy(&probes[i], &tcpinsession_destination_probes[replace_idx], sizeof(probe));
             }
         }
@@ -1168,48 +1169,57 @@ int main(int argc, char *argv[])
         mtudisc_phase = 1;
         data_len = compute_data_len(MAX_PACKET_LEN);        
         int i = 0;
+
+        // In recv_reply function this is the index of the probe that is used to look for local interface error, usually packet too big for the interface itself
+        // This index is zero unless a first-hop is specified via the -f option, so the general formula to use is (first_hop - 1) * probes_per_hop;
+        // Note in particular that this is applied for all those modes that do *not* have a socket per probe, e.g. tcpinsession and udpinsession.
+        // The local interface error is triggered on the socket that sent the probe, but if that socket is common to all probes the 
+        // function that matches the reply with the probe looks for data into the reply, which in the case of local error does not exist at all, 
+        // so in case of mtudisc it falls back to (first_hop - 1) * probes_per_hop (see recv_reply in this file)
+        int probe_index_to_send = (first_hop - 1) * probes_per_hop;
+            
         while(i <= MAX_MTU_RESENDS) {
             i++;
 
-            ops->send_probe(&probes[0], 255, i);
+            ops->send_probe(&probes[probe_index_to_send], 255, i);
             
             do_poll(wait_secs, poll_callback);
             
-            if(probes[0].sk > 0) {
-                del_poll(probes[0].sk);
-                close(probes[0].sk);
-                probes[0].sk = -1;
+            if(probes[probe_index_to_send].sk > 0) {
+                del_poll(probes[probe_index_to_send].sk);
+                close(probes[probe_index_to_send].sk);
+                probes[probe_index_to_send].sk = -1;
             }
             
-            if(probes[0].err_str[0] && strlen(probes[0].err_str) > 2) { // We received a response which is a "Packet too big". Record the overall_mtu and continue with a probe with narrowed size.
-                int new_mtu = atoi(probes[0].err_str+2);
+            if(probes[probe_index_to_send].err_str[0] && strlen(probes[probe_index_to_send].err_str) > 2) { // We received a response which is a "Packet too big". Record the overall_mtu and continue with a probe with narrowed size.
+                int new_mtu = atoi(probes[probe_index_to_send].err_str+2);
                 if(overall_mtu != -1 && new_mtu >= overall_mtu) // If the narrowing didn't happen, break
                     break;
                 overall_mtu = new_mtu; // Record the narrowing as the new discovered MTU so far
-                memset(&probes[0], 0x0, sizeof(probe));
+                memset(&probes[probe_index_to_send], 0x0, sizeof(probe));
                 i = 0;
                 continue; // Please also note that a narrowing cannot happen "forever", because at some point we must reach zero (by definition)
-            } else if(probes[0].done) {
+            } else if(probes[probe_index_to_send].done) {
                 break; // We received a response which is not a "Packet too big". End.
             } else { // we did not receive anything back for that probe, retry
-                probe_done(&probes[0], NULL);
+                probe_done(&probes[probe_index_to_send], NULL);
             }
         }
 
-        if(probes[0].final)
+        if(probes[probe_index_to_send].final)
             reliable_overall_mtu = 1; // if the response did not came from the destination, don't declare the found MTU as reliable.
         
-        if(probes[0].ext != NULL) {
-            free(probes[0].ext);
-            probes[0].ext = NULL;
+        if(probes[probe_index_to_send].ext != NULL) {
+            free(probes[probe_index_to_send].ext);
+            probes[probe_index_to_send].ext = NULL;
         }
 
-        if(probes[0].five_tuple != NULL) {
-            free(probes[0].five_tuple);
-            probes[0].five_tuple = NULL;
+        if(probes[probe_index_to_send].five_tuple != NULL) {
+            free(probes[probe_index_to_send].five_tuple);
+            probes[probe_index_to_send].five_tuple = NULL;
         }
         
-        memset(&probes[0], 0x0, sizeof(probe));
+        memset(&probes[probe_index_to_send], 0x0, sizeof(probe));
         
         if(!ping_mode)
             data_len = compute_data_len(MAX_PACKET_LEN); // After the initial "MTU Discovery Pings" restart doing traceroute from the MAX_PACKET_LEN until the bootleneck is found
@@ -2678,7 +2688,6 @@ void recv_reply(int sk, int err, check_reply_t check_reply)
         */
         memset(pb, 0, sizeof(*pb));
         snprintf(pb->err_str, sizeof(pb->err_str)-1, "F=%d", ee->ee_info);
-
         return;
     }
 
