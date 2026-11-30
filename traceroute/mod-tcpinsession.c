@@ -88,6 +88,22 @@ static CLIF_option tcp_options[] = {
     CLIF_END_OPTION
 };
 
+// Abort the kernel TCP session so close() sends RST instead of FIN.
+// Otherwise the local port stays in TIME_WAIT and a following tcp traceroute
+// that binds the same source port fails with EADDRINUSE. 
+static void close_tcp_session(int fd)
+{
+    struct linger linger_opt;
+
+    // That combination of l_onoff and l_linger causes close() to immediately return, 
+    // and sends a RST instead of a FIN. The kernel drops the connection and does not
+    // put the port in TIME_WAIT/FIN_WAIT_2.
+    linger_opt.l_onoff = 1;
+    linger_opt.l_linger = 0;
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, &linger_opt, sizeof(linger_opt));
+    close(fd);
+}
+
 static int tcpinsession_init(const sockaddr_any* dest, unsigned int port_seq, size_t* packet_len_p) 
 {
     n_flows = (ecmp) ? probes_per_hop : 1;
@@ -241,7 +257,7 @@ static int tcpinsession_init(const sockaddr_any* dest, unsigned int port_seq, si
         } while(!found);
         
         if(!found) {
-            close(sk[i]);
+            close_tcp_session(sk[i]);
             close(raw_sk[i]);
 
             if(ecmp)
@@ -302,7 +318,7 @@ static int tcpinsession_init(const sockaddr_any* dest, unsigned int port_seq, si
             free(res);
                     
         if(SACK_permitted == 0) {
-            close(sk[i]);
+            close_tcp_session(sk[i]);
             close(raw_sk[i]);
             ex_error("\nTCP SACK not permitted from destination on flow %d", i);
         }
@@ -543,8 +559,10 @@ static probe* find_probe_from_sack(struct tcphdr* tcp)
     }
     
     if(interval == 0) {
-        close(sk[0]); // TODO close all
-        close(raw_sk[0]);
+        for(int i = 0; i < n_flows; i++) {
+            close_tcp_session(sk[i]);
+            close(raw_sk[i]);
+        }
         ex_error("%s%s", (handshake_printed > 0) ? "\n" : "", (sack_found == 0) ? "Missing SACK options" : "Unexpected overlap of SACK intervals");
     }
     
@@ -569,8 +587,8 @@ static probe* find_probe_from_sack(struct tcphdr* tcp)
 
 static probe* tcpinsession_check_reply(int sk, int err, sockaddr_any* from, char* buf, size_t len) 
 {
-    if(len < 8)
-        return NULL;        /*  too short   */
+    if(len < 8) // e.g. it happens when the interface returns error during mtudisc phase: there is no reply to parse
+        return NULL;
 
     if(!equal_addr(&dest_addr, from))
         return NULL;
@@ -746,7 +764,7 @@ static void tcpinsession_close()
         print_probe(&probes[i]);
     
     for(int i = 0; i < n_flows; i++) {
-        close(sk[i]);
+        close_tcp_session(sk[i]);
         close(raw_sk[i]);
     }
 
