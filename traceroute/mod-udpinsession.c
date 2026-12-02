@@ -161,6 +161,10 @@ static int udpinsession_init(const sockaddr_any* dest, unsigned int port_seq, si
 {
     int fix_src_port = (src_addr.sin.sin_port != 0) ? 1 : 0;
 
+    // Same semantic as tcpinsession: the packet length (without the IP header) includes the UDP header, which is built by this module on a raw socket
+    if(*packet_len_p < sizeof(struct udphdr))
+        ex_error("\n\npacketlen is too small for the udpinsession module, the UDP header does not fit\n");
+
     if(fix_dest_port && !ecmp)
         ex_error("\n\nfix_dest_port can only be used with ECMP\n");
 
@@ -240,17 +244,20 @@ static void udpinsession_send_probe(probe* pb, int ttl, int probe_idx)
     int flow = (ecmp) ? probe_idx % probes_per_hop : 0;
     
     set_ttl(raw_sk[flow], ttl);
+
+    // Same semantic as tcpinsession: *length_p is the length of everything that follows the IP header, so it includes the UDP header.
+    // The size is clamped to the UDP header size for the (unrealistic) case where mtudisc shrinks it below that.
+    size_t tot_len = (*length_p < sizeof(struct udphdr)) ? sizeof(struct udphdr) : *length_p;
     struct udphdr* uh = (struct udphdr*)&(tmp_buf[0]);
     char* data = (char*)&(tmp_buf[sizeof(struct udphdr)]);
-    fill_data(data, *length_p, probe_idx);
+    fill_data(data, tot_len - sizeof(struct udphdr), probe_idx);
     
     // Prepare the UDP packet. Everything is fixed except the Checksum (and thus the payload).
     uh->source = src[flow].sin.sin_port;
     uh->dest = dest_addr[flow].sin.sin_port;
-    size_t tot_len = sizeof(struct udphdr) + *length_p;
     uh->len = htons(tot_len);
     uh->check = 0; // be sure to reset the checksum before computing the checksum, otherwise the previous value will be used
-    uh->check = (af == AF_INET) ? htons(udp_checksum_ipv4(src[flow].sin.sin_addr, dest_addr[flow].sin.sin_addr, uh, sizeof(struct udphdr) + *length_p)) : htons(udp_checksum_ipv6(&src[flow].sin6.sin6_addr, &dest_addr[flow].sin6.sin6_addr, uh, sizeof(struct udphdr) + *length_p));
+    uh->check = (af == AF_INET) ? htons(udp_checksum_ipv4(src[flow].sin.sin_addr, dest_addr[flow].sin.sin_addr, uh, tot_len)) : htons(udp_checksum_ipv6(&src[flow].sin6.sin6_addr, &dest_addr[flow].sin6.sin6_addr, uh, tot_len));
     pb->checksum = uh->check;
     
     if(do_send(raw_sk[flow], tmp_buf, tot_len, NULL) < 0) {
@@ -365,7 +372,8 @@ static probe* udpinsession_handle_raw_icmp_packet(char* bufp, uint16_t* overhead
     probe_done(pb, &pb->icmp_done);
     
     if(loose_match || tr_via_additional_raw_icmp_socket) 
-        *overhead = prepare_ancillary_data(af, bufp, sizeof(struct udphdr), ret, response_get->msg_name);
+        // The UDP header is part of what the module accounts as packet length (header_len is 0), so do not strip it from the returned payload
+        *overhead = prepare_ancillary_data(af, bufp, 0, ret, response_get->msg_name);
     
     return pb;
 }
@@ -384,7 +392,7 @@ static tr_module udpinsession_ops = {
     .init = udpinsession_init,
     .send_probe = udpinsession_send_probe,
     .recv_probe = udpinsession_recv_probe,
-    .header_len = sizeof(struct udphdr),
+    .header_len = 0, // The UDP header is built by the module and is part of the packet length, like tcpinsession does for the TCP one
     .handle_raw_icmp_packet = udpinsession_handle_raw_icmp_packet,
     .is_raw_icmp_sk = udpinsession_is_raw_icmp_sk,
     .options = udpinsession_options,
