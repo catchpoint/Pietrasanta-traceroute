@@ -39,7 +39,9 @@
 #define INITIAL_PACKET_LEN 1182
 #define INITIAL_PACKET_PLAIN_PAYLOAD_LEN 1162
 #define MAX_TOKEN_LEN 255
-#define INITIAL_PACKET_HEADER_LEN (25 + MAX_TOKEN_LEN)
+#define CLIENT_SCID_LEN 8 // We arbitrarily use an 8 byte scid
+#define CRYPTO_SCID_OFFSET 63 // Where the value of initial_source_connection_id starts into the crypto frame
+#define INITIAL_PACKET_HEADER_LEN (25 + CLIENT_SCID_LEN + MAX_TOKEN_LEN)
 #define INITIAL_PACKET_BUFFER 2000 // It should be more than enough for an Initial packet received
 
 static sockaddr_any dest_addr = {{ 0, }, };
@@ -80,6 +82,7 @@ int quic_print_dest_rtt_mode = QUIC_PRINT_DEST_RTT_ALL;
 
 enum { // These are the only QUIC packets we care of
     QUIC_INITIAL_PACKET = 0x00,
+    QUIC_HANDSHAKE_PACKET = 0x02,
     QUIC_RETRY_PACKET = 0x03
 };
 
@@ -87,12 +90,12 @@ enum { // These are the only QUIC packets we care of
 /*
     Frame Type: CRYPTO (0x0000000000000006)
     Offset: 0
-    Length: 254
+    Length: 262
     Crypto Data
     TLSv1.3 Record Layer: Handshake Protocol: Client Hello
         Handshake Protocol: Client Hello
             Handshake Type: Client Hello (1)
-            Length: 250
+            Length: 258
             Version: TLS 1.2 (0x0303)
             Random: eb1b7857000fc37e6cdca3dae6cdafb9a7f569d9ad0c3c8a26cfdb180d05ee9c
             Session ID Length: 0
@@ -101,8 +104,8 @@ enum { // These are the only QUIC packets we care of
             Compression Methods Length: 1
             Compression Methods (1 method)
                 Compression Method: null (0)
-            Extensions Length: 203
-            Extension: quic_transport_parameters (len=49)
+            Extensions Length: 211
+            Extension: quic_transport_parameters (len=57)
             Extension: ec_point_formats (len=4)
             Extension: supported_groups (len=22)
             Extension: session_ticket (len=0)
@@ -116,24 +119,26 @@ enum { // These are the only QUIC packets we care of
             [JA3 Fullstring: 771,4866-4867-4865,57-11-10-35-16-22-23-13-43-45-51,29-23-30-25-24-256-257-258-259-260,0-1-2]
             [JA3: 8b96fe2742f06edd57eec86e77806b0a]
 */
+// The quic_transport_parameters extension contains initial_source_connection_id (0x0f) whose value must be equal to the SCID of our Initial packet (https://www.rfc-editor.org/rfc/rfc9000#section-7.3-3)
+// Its value is filled before sending (see CRYPTO_SCID_OFFSET), otherwise the server closes the connection
 static uint8_t crypto[] = { // from byte-index 10 there is the "random" for 32 bytes
-0x06, 0x00, 0x40, 0xfe, 0x01, 0x00, 0x00, 0xfa, 0x03, 0x03, 0xeb, 0x1b, 0x78, 0x57, 0x00, 0x0f,
+0x06, 0x00, 0x41, 0x06, 0x01, 0x00, 0x01, 0x02, 0x03, 0x03, 0xeb, 0x1b, 0x78, 0x57, 0x00, 0x0f,
 0xc3, 0x7e, 0x6c, 0xdc, 0xa3, 0xda, 0xe6, 0xcd, 0xaf, 0xb9, 0xa7, 0xf5, 0x69, 0xd9, 0xad, 0x0c,
 0x3c, 0x8a, 0x26, 0xcf, 0xdb, 0x18, 0x0d, 0x05, 0xee, 0x9c, 0x00, 0x00, 0x06, 0x13, 0x02, 0x13,
-0x03, 0x13, 0x01, 0x01, 0x00, 0x00, 0xcb, 0x00, 0x39, 0x00, 0x31, 0x0c, 0x00, 0x0f, 0x00, 0x01,
-0x04, 0x80, 0x00, 0x75, 0x30, 0x03, 0x02, 0x44, 0xb0, 0x0e, 0x01, 0x02, 0x04, 0x04, 0x80, 0x20,
-0x00, 0x00, 0x05, 0x04, 0x80, 0x20, 0x00, 0x00, 0x06, 0x04, 0x80, 0x20, 0x00, 0x00, 0x07, 0x04,
-0x80, 0x20, 0x00, 0x00, 0x08, 0x02, 0x40, 0x64, 0x09, 0x02, 0x40, 0x64, 0x00, 0x0b, 0x00, 0x04,
-0x03, 0x00, 0x01, 0x02, 0x00, 0x0a, 0x00, 0x16, 0x00, 0x14, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x1e,
-0x00, 0x19, 0x00, 0x18, 0x01, 0x00, 0x01, 0x01, 0x01, 0x02, 0x01, 0x03, 0x01, 0x04, 0x00, 0x23,
-0x00, 0x00, 0x00, 0x10, 0x00, 0x05, 0x00, 0x03, 0x02, 0x68, 0x33, 0x00, 0x16, 0x00, 0x00, 0x00,
-0x17, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x24, 0x00, 0x22, 0x04, 0x03, 0x05, 0x03, 0x06, 0x03, 0x08,
-0x07, 0x08, 0x08, 0x08, 0x1a, 0x08, 0x1b, 0x08, 0x1c, 0x08, 0x09, 0x08, 0x0a, 0x08, 0x0b, 0x08,
-0x04, 0x08, 0x05, 0x08, 0x06, 0x04, 0x01, 0x05, 0x01, 0x06, 0x01, 0x00, 0x2b, 0x00, 0x03, 0x02,
-0x03, 0x04, 0x00, 0x2d, 0x00, 0x02, 0x01, 0x01, 0x00, 0x33, 0x00, 0x26, 0x00, 0x24, 0x00, 0x1d,
-0x00, 0x20, 0x14, 0x39, 0xbf, 0x7d, 0x5f, 0xc8, 0xde, 0xce, 0x49, 0xdb, 0xf9, 0xc0, 0xfa, 0xc8,
-0x39, 0x7b, 0xba, 0x58, 0x2c, 0xef, 0xeb, 0x10, 0x67, 0x00, 0xac, 0x02, 0x7c, 0x9e, 0xef, 0xa9,
-0xf6, 0x66
+0x03, 0x13, 0x01, 0x01, 0x00, 0x00, 0xd3, 0x00, 0x39, 0x00, 0x39, 0x0c, 0x00, 0x0f, 0x08, 0x00,
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x80, 0x00, 0x75, 0x30, 0x03, 0x02, 0x44,
+0xb0, 0x0e, 0x01, 0x02, 0x04, 0x04, 0x80, 0x20, 0x00, 0x00, 0x05, 0x04, 0x80, 0x20, 0x00, 0x00,
+0x06, 0x04, 0x80, 0x20, 0x00, 0x00, 0x07, 0x04, 0x80, 0x20, 0x00, 0x00, 0x08, 0x02, 0x40, 0x64,
+0x09, 0x02, 0x40, 0x64, 0x00, 0x0b, 0x00, 0x04, 0x03, 0x00, 0x01, 0x02, 0x00, 0x0a, 0x00, 0x16,
+0x00, 0x14, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x1e, 0x00, 0x19, 0x00, 0x18, 0x01, 0x00, 0x01, 0x01,
+0x01, 0x02, 0x01, 0x03, 0x01, 0x04, 0x00, 0x23, 0x00, 0x00, 0x00, 0x10, 0x00, 0x05, 0x00, 0x03,
+0x02, 0x68, 0x33, 0x00, 0x16, 0x00, 0x00, 0x00, 0x17, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x24, 0x00,
+0x22, 0x04, 0x03, 0x05, 0x03, 0x06, 0x03, 0x08, 0x07, 0x08, 0x08, 0x08, 0x1a, 0x08, 0x1b, 0x08,
+0x1c, 0x08, 0x09, 0x08, 0x0a, 0x08, 0x0b, 0x08, 0x04, 0x08, 0x05, 0x08, 0x06, 0x04, 0x01, 0x05,
+0x01, 0x06, 0x01, 0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04, 0x00, 0x2d, 0x00, 0x02, 0x01, 0x01,
+0x00, 0x33, 0x00, 0x26, 0x00, 0x24, 0x00, 0x1d, 0x00, 0x20, 0x14, 0x39, 0xbf, 0x7d, 0x5f, 0xc8,
+0xde, 0xce, 0x49, 0xdb, 0xf9, 0xc0, 0xfa, 0xc8, 0x39, 0x7b, 0xba, 0x58, 0x2c, 0xef, 0xeb, 0x10,
+0x67, 0x00, 0xac, 0x02, 0x7c, 0x9e, 0xef, 0xa9, 0xf6, 0x66
 };
 
 // CONNECTION_CLOSE frame https://www.rfc-editor.org/rfc/rfc9000#name-connection_close-frames
@@ -218,11 +223,12 @@ void init_quic_header()
     // Leave all the rest to zero. Will be filled when needed
 }
 
-size_t fill_quic_header(uint8_t* dcid, uint8_t dcid_len, uint32_t pn, const uint8_t* token, size_t token_len, size_t* encrypted_payload_len)
+size_t fill_quic_header(uint8_t* dcid, uint8_t dcid_len, uint8_t* scid, uint8_t scid_len, uint32_t pn, const uint8_t* token, size_t token_len, size_t* encrypted_payload_len)
 {
     // Here assume Token Len encoded on one byte and equal to zero
     size_t header_len = 16; // First byte + Version (4 bytes) + DCID len (1 byte) + SCID len (1 byte) + Token Len (1 byte) + Length (4 bytes) + Packet number (4 bytes)
     header_len += dcid_len;
+    header_len += scid_len;
     
     if(token_len > MAX_TOKEN_LEN)
         ex_error("Token length %u bytes not supported\n", token_len);
@@ -231,8 +237,12 @@ size_t fill_quic_header(uint8_t* dcid, uint8_t dcid_len, uint32_t pn, const uint
     initial_packet_header[DCID_LEN_OFFSET] = dcid_len;
     memcpy(&initial_packet_header[DCID_OFFSET], dcid, dcid_len);
     
+    // Write the SCID (it follows the DCID)
+    initial_packet_header[DCID_OFFSET + dcid_len] = scid_len;
+    memcpy(&initial_packet_header[DCID_OFFSET + dcid_len + 1], scid, scid_len);
+    
     // Now need to write the token (if present)
-    uint8_t token_len_offset = 7 + dcid_len; // First byte + Version (4 bytes) + DCID len (1 bytes) + SCID len (1 bytes) =  7 bytes
+    uint8_t token_len_offset = 7 + dcid_len + scid_len; // First byte + Version (4 bytes) + DCID len (1 bytes) + SCID len (1 bytes) =  7 bytes
     uint8_t* tl_ptr = &initial_packet_header[token_len_offset];
     uint8_t* field_len_ptr = tl_ptr + 1; // pointer to the Length field. If the token is present, we will need to move it
     
@@ -509,11 +519,11 @@ int aead_aes_gcm_128_decrypt(const uint8_t* ciphertext, int ciphertext_len, cons
     return -1;
 }
 
-static void get_dcid(uint8_t* dcid, uint8_t dcid_len)
+static void get_cid(uint8_t* cid, uint8_t cid_len)
 {
     OSSL_LIB_CTX* libctx = OSSL_LIB_CTX_new();
     
-    if(RAND_bytes_ex(libctx, dcid, dcid_len, dcid_len * 8) != 1) // Inspired from openssl gen_rand_conn_id@quic_channel.c
+    if(RAND_bytes_ex(libctx, cid, cid_len, cid_len * 8) != 1) // Inspired from openssl gen_rand_conn_id@quic_channel.c
         error("RAND_bytes_ex");
     
     OSSL_LIB_CTX_free(libctx);
@@ -537,17 +547,17 @@ static void generate_secrets(uint8_t* cid, uint8_t cid_len)
 // A note about the lengths involved.
 // The final protected and encrypted "quic Initial packet" need to be at least 1200 bytes (https://www.rfc-editor.org/rfc/rfc9000#section-8.1-5)
 // (Note that an Initial packet has the long header)
-// The long header packet is 24 bytes. This leaves 1176 bytes for the encrypted payload.
-// Since the encrypted payload is 16 bytes longer than the plain payload, this leaves 1160 bytes for the plain payload.
-// Those 1160 bytes will host the given quic frame (e.g. CRYPTO), which is much less than 1160 bytes, followed by a PADDING frame (all zeros) to get to 1160 bytes
-// The length into the header needs to take in consideration *also* the four bytes packet number, thus the encoded length is 1176+4 = 1180 bytes.
+// The long header packet is 32 bytes (8 bytes dcid and 8 bytes scid). This leaves 1168 bytes for the encrypted payload.
+// Since the encrypted payload is 16 bytes longer than the plain payload, this leaves 1152 bytes for the plain payload.
+// Those 1152 bytes will host the given quic frame (e.g. CRYPTO), which is much less than 1152 bytes, followed by a PADDING frame (all zeros) to get to 1152 bytes
+// The length into the header needs to take in consideration *also* the four bytes packet number, thus the encoded length is 1168+4 = 1172 bytes.
 // Since we need to accomodate the p;ossibility to do MTU, we must do these calculations on the basis of the provided length_p.
 // Keep in mind that the length_p will be the length of the whole protected+encrypted QUIC Initial packet, but the encoded length need to take in consideration only the encrypted_packet len (auth tag included) plus the four bytes packet number
-void generate_quic_initial_packet(uint8_t* dcid, uint8_t dcid_len, uint8_t* frame, size_t frame_len, uint8_t* retry_token, size_t retry_token_len, int gen_secrets)
+void generate_quic_initial_packet(uint8_t* dcid, uint8_t dcid_len, uint8_t* scid, uint8_t scid_len, uint8_t* frame, size_t frame_len, uint8_t* retry_token, size_t retry_token_len, int gen_secrets)
 {
     size_t encrypted_payload_len = 0;
     init_quic_header();
-    size_t header_len = fill_quic_header(dcid, dcid_len, packet_number, retry_token, retry_token_len, &encrypted_payload_len);
+    size_t header_len = fill_quic_header(dcid, dcid_len, scid, scid_len, packet_number, retry_token, retry_token_len, &encrypted_payload_len);
     size_t plain_payload_len = *length_p - header_len - 16;
     
     memset(initial_payload, 0, init_packets_len); // "Implicit" PADDING
@@ -647,12 +657,20 @@ static void quic_send_probe(probe* pb, int ttl, int probe_idx)
 
     uint8_t dcid[8]; // We arbitrarily use an 8 byte dcid
     memset(dcid, 0, sizeof(dcid));
-    get_dcid(dcid, sizeof(dcid));
-    generate_quic_initial_packet(dcid, sizeof(dcid), crypto, sizeof(crypto), NULL, 0, 1);
+    get_cid(dcid, sizeof(dcid));
+    
+    uint8_t scid[CLIENT_SCID_LEN];
+    memset(scid, 0, sizeof(scid));
+    get_cid(scid, sizeof(scid));
+    // The CRYPTO frame need to contain the same SCID we are sending in the header of the Initial packet
+    memcpy(&crypto[CRYPTO_SCID_OFFSET], scid, sizeof(scid));
+    generate_quic_initial_packet(dcid, sizeof(dcid), scid, sizeof(scid), crypto, sizeof(crypto), NULL, 0, 1);
     
     // save the dcid so we can re-generate the secrets if and when we receive the Initial packet from the server
     memcpy(pb->dcid, dcid, sizeof(dcid));
     pb->dcid_len = sizeof(dcid);
+    // save also the scid, so we can recognize the packets sent by the server in response to *this* connection
+    memcpy(pb->scid, scid, sizeof(scid));
     pb->send_time = get_time();
     if(do_send(sk, (uint8_t*)encrypted_packet, *length_p, NULL) < 0) {
         close(sk);
@@ -765,6 +783,18 @@ static probe* quic_check_reply(int sk, int err, sockaddr_any* from, char* buf, s
 
     if(err)
         return pb;
+    
+    // Accept only long header packets. The server could send short header packets (1-RTT) in the same flight as its Initial and Handshake packets, but they do not have interest for us, becaue we need either:
+    // - Initial or a Retry packet
+    // - Version negotiation packet
+    // All of them are long header packets. Note that a Version negotiation packet is also a long header packet (Header Form = 1), despite not being listed among long heder packets because it has no type (https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.1)
+    if((buf[0] & 0x80) == 0)
+        return NULL;
+
+    // The server sends its packets to the SCID we put into our Initial packet, so it is the DCID of every packet we receive (https://www.rfc-editor.org/rfc/rfc9000#section-7.2-6)
+    // If it does not match the one of this probe, the packet belongs to another connection that used the same four-tuple (e.g. the previous probe when --sport is used) so ignore it
+    if(len < DCID_OFFSET + CLIENT_SCID_LEN || (uint8_t)buf[DCID_LEN_OFFSET] != CLIENT_SCID_LEN || memcmp(&buf[DCID_OFFSET], pb->scid, CLIENT_SCID_LEN) != 0)
+        return NULL;
         
     pb->final = 1;
     
@@ -773,6 +803,12 @@ static probe* quic_check_reply(int sk, int err, sockaddr_any* from, char* buf, s
     uint8_t server_scid_len = 0;
         
     uint8_t packet_type = (buf[0] & 0x30) >> 4;
+
+    // Due to reordering (UDP) it could happen that we receive a Handshake packet before the Initial packet.
+    // This is legitimate but we are only interested into Initial packets, so we ignore Handshake packets
+    if(packet_type == QUIC_HANDSHAKE_PACKET)
+        return NULL;
+
     // If a Retry packet was received, we need to take the token and send another Initial packet with that token included
     // Retry packet format: https://www.rfc-editor.org/rfc/rfc9000.html#name-retry-packet
     if(packet_type == QUIC_RETRY_PACKET) {
@@ -806,10 +842,11 @@ static probe* quic_check_reply(int sk, int err, sockaddr_any* from, char* buf, s
         memcpy(pb->retry_token, token, token_len);
         pb->retry_token_len = token_len;
         
+        memcpy(&crypto[CRYPTO_SCID_OFFSET], pb->scid, CLIENT_SCID_LEN); // The CRYPTO frame could have been filled by another probe in the meantime, so we need to ensure we use the same SCID we sent in the Initial packet
         // Here we also need to change the DCID on the basis of what we received from the server
         // In particular, we need to use the SCID sent by the server into the Retry packet: https://www.rfc-editor.org/rfc/rfc9000#section-7.2-7
         // See also https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2-6
-        generate_quic_initial_packet(server_scid, server_scid_len, crypto, sizeof(crypto), token, token_len, 1);
+        generate_quic_initial_packet(server_scid, server_scid_len, pb->scid, CLIENT_SCID_LEN, crypto, sizeof(crypto), token, token_len, 1);
         pb->retry_rtt = get_time() - pb->send_time; // store the retry_rtt as it will be printed
         pb->send_time = get_time(); // Consider the time since now (as we are going to do the handshake with a new Initial packet)
         if(do_send(sk, (uint8_t*)encrypted_packet, *length_p, NULL) < 0) {
@@ -848,17 +885,17 @@ static probe* quic_check_reply(int sk, int err, sockaddr_any* from, char* buf, s
     // Please also note that the packet type does not make sense for a Version negotiation, because the two bits of the type are included into the 7 Unused bits, which are set to an arbitrary value by the server (see https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.1-5). Thus is might even happen that the type of a Version negotation is 0x00 (i.e. Initial), for this reason we also check for the version being returned. Indeed, a Version negotiation packet is recognized by checking whether the carried version is zero (https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.1-1)
     // See also https://www.rfc-editor.org/rfc/rfc9000.html#section-6.2-2
     
-    if(packet_type != QUIC_INITIAL_PACKET || quic_version != SUPPORTED_QUIC_VERSION) {
+    if(quic_version != SUPPORTED_QUIC_VERSION) {
         if(pb->retry_token != NULL) {
             free(pb->retry_token);
             pb->retry_token = NULL;
             pb->retry_token_len = 0;
         }
         
-        if(quic_version == 0x00)
+        if(quic_version == 0x00) // Version negotiation packet
             sprintf(proto_details, "Q:V");
-        else
-            sprintf(proto_details, "Q:U(0x%02X)", packet_type);
+        else // Quic version not supported
+            sprintf(proto_details, "Q:U(0x%02X)", quic_version);
         
         pb->proto_details = strdup(proto_details);
         
@@ -881,7 +918,7 @@ static probe* quic_check_reply(int sk, int err, sockaddr_any* from, char* buf, s
     
     // Despite we need to use the server SCID as DCID for the connection close (https://www.rfc-editor.org/rfc/rfc9000#section-7.2-7), we need to keep the same secrets used so far (unless a Retry packet has been received): https://www.rfc-editor.org/rfc/rfc9000#section-7.2-4
     generate_secrets(pb->dcid, pb->dcid_len);
-    generate_quic_initial_packet(server_scid, server_scid_len, connection_close, sizeof(connection_close), pb->retry_token, pb->retry_token_len, 0);
+    generate_quic_initial_packet(server_scid, server_scid_len, pb->scid, CLIENT_SCID_LEN, connection_close, sizeof(connection_close), pb->retry_token, pb->retry_token_len, 0);
     if(do_send(sk, (uint8_t*)encrypted_packet, *length_p, NULL) < 0) {
         free(pb->retry_token);
         error("do_send");
@@ -998,7 +1035,7 @@ static probe* quic_check_reply(int sk, int err, sockaddr_any* from, char* buf, s
     generate_nonce(server_iv, server_pn, nonce, nonce_len);
     
     // Now can finally decrypt the packet
-    // Note that we declare that we need to decrypt "encrypted_payload_len - 16" bytes, because the last 16 bytes of the encrypted packet are the "authentication ta"g that was added during encryption (like we did) for authentication check purposes
+    // Note that we declare that we need to decrypt "encrypted_payload_len - 16" bytes, because the last 16 bytes of the encrypted packet are the "authentication tag" that was added during encryption (like we did) for authentication check purposes
     // The return value "dec_len" indicates how many bytes the "clear" payload is long
     int dec_len = aead_aes_gcm_128_decrypt((uint8_t*)buf + server_header_size, encrypted_payload_len - 16, aad, aad_len, tag, server_key, nonce, nonce_len, plaintext + server_header_size);
     
