@@ -1040,7 +1040,7 @@ static probe* quic_check_reply(int sk, int err, sockaddr_any* from, char* buf, s
     int dec_len = aead_aes_gcm_128_decrypt((uint8_t*)buf + server_header_size, encrypted_payload_len - 16, aad, aad_len, tag, server_key, nonce, nonce_len, plaintext + server_header_size);
     
     if(dec_len == -1)
-        ex_error("Error while decrypting packet from server\n");
+        ex_error("Error while decrypting packet from server (datagram len %zu, header len %zu, Length field %zu, encrypted payload len %zu, packet number %u with len %zu)\n", len, server_header_size, packet_len, encrypted_payload_len, server_pn, server_pn_len);
     
     // Now scan frame by frame looking for an ACK_ECN frame
     uint8_t* decrypted_payload = plaintext + server_header_size;
