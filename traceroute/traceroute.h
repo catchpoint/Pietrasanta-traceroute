@@ -86,7 +86,8 @@ struct probe_struct
     // quic stuff
 #ifdef HAVE_OPENSSL3
     uint8_t dcid[MAX_QUIC_ID_LEN];
-    uint8_t dcid_len;
+    uint8_t dcid_len; // May vary when handling a Retry packet
+    uint8_t scid[MAX_QUIC_ID_LEN]; // Always 8 bytes, so no need to keep the length
     uint8_t* retry_token;
     uint8_t retry_token_len;
     double retry_rtt;
