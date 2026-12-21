@@ -98,7 +98,6 @@ const char *addr2str(const sockaddr_any *addr)
 #endif
 #define DEF_SEND_SECS 0
 #define DEF_DATA_LEN 40    /*  all but IP header...  */
-#define DEF_DATA_LEN_TCPINSESSION 33 // 20 TCP header + 12 options(NOP+NOP+TS) + 1 byte of payload(00)
 #ifdef HAVE_OPENSSL3
 #define DEF_DATA_LEN_QUIC 1200 // According to RFC9000 Client Initial QUIC packets must have at least 1200 bytes UDP payload https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1-5
 #define MIN_DATA_LEN_QUIC DEF_DATA_LEN_QUIC
@@ -124,7 +123,6 @@ unsigned int num_probes = 0;
 int last_probe = -1;
 int tcpinsession_print_allowed = 0;
 probe* probes = NULL;
-probe* tcpinsession_destination_probes = NULL;
 
 static char **gateways = NULL;
 static int num_gateways = 0;
@@ -167,7 +165,7 @@ static const tr_module *ops = NULL;
 static char *opts[16] = { NULL, };    /*  assume enough   */
 static unsigned int opts_idx = 1;    /*  first one reserved...   */
 static int af = 0;
-static int extra_ping_ongoing = 0;
+static enum extra_ping_mode extra_ping = EXTRA_PING_NONE;
 static int last_hop_reached = 0;
 static void print_trailer();
 
@@ -190,8 +188,6 @@ int disable_extra_ping = 0;
 unsigned int tos = 0;
 int mtudisc_phase = 0;
 
-static unsigned int saved_max_hops = -1;
-static unsigned int saved_first_hop = -1;
 static unsigned int saved_sim_probes = -1;
 
 // The following tables are inspired from kernel 3.10 (net/ipv4/icmp.c and net/ipv6/icmp.c)
@@ -398,7 +394,6 @@ static void* printer(void* args)
     int start = (first_hop - 1) * probes_per_hop;
     int end = num_probes;
     
-    int replace_idx = 0;
     int exit_please = 0;
     
     for(int idx = start; idx < end && !exit_please; idx++) {
@@ -437,26 +432,6 @@ static void* printer(void* args)
         }
     }
 
-    // Only in tcpinsession we need to replace the destination with the initial ping. 
-    // Please note that print_probe will not print the probe results if 
-    // tcpinsession_destination_reply is 1, and tcpinsession_print_allowed=0
-    // Instead, those probes will be printed by tcpinsession_close callback
-    if(strcmp(module, "tcpinsession") == 0) {
-        int destination_replies = 0;
-        for(int i = last_probe-probes_per_hop; i < last_probe; i++)
-            if(probes[i].tcpinsession_destination_reply == 1)
-                destination_replies++;
-
-        if(destination_replies > 0) {
-            for(int i = last_probe-probes_per_hop; i < last_probe; i++, replace_idx++) {
-                tcpinsession_destination_probes[replace_idx].mtu = probes[i].mtu;
-                tcpinsession_destination_probes[replace_idx].mss = probes[i].mss;
-                strncpy(&(tcpinsession_destination_probes[replace_idx].err_str[0]), &(probes[i].err_str[0]), strlen(probes[i].err_str));
-                memcpy(&probes[i], &tcpinsession_destination_probes[replace_idx], sizeof(probe));
-            }
-        }
-    }
-    
     return NULL;
 }
 
@@ -912,6 +887,69 @@ static void print_header(void)
 
 static void do_it(void);
 
+static void run_extra_ping(void)
+{
+    if(disable_extra_ping || !destination_reached || !ops->need_extra_ping)
+        return;
+
+    enum extra_ping_mode mode = ops->need_extra_ping();
+    if(mode == EXTRA_PING_NONE)
+        return;
+    if(mode == EXTRA_PING_SEQUENTIAL && (timedout || ploss_violation_detected))
+        return;
+
+    probe* trace_probes = probes;
+    unsigned int trace_first_hop = first_hop;
+    unsigned int trace_num_probes = num_probes;
+    size_t trace_data_len = data_len;
+
+    if(ops->setup_extra_ping() != 0)
+        error("error while setting up extra_ping");
+
+    // Match replies only against the follow-up probes.
+    extra_ping = mode;
+    num_probes = probes_per_hop;
+    first_hop = 1;
+    probes = calloc(num_probes, sizeof(*probes));
+    if(!probes)
+        error("calloc");
+
+    do_it();
+
+    if(strcmp(module, "tcpinsession") == 0) {
+        probe* final_hop = &trace_probes[last_probe - probes_per_hop];
+
+        // Keep the trace result for any ping interrupted by the overall deadline.
+        for(unsigned int i = 0; i < probes_per_hop; i++) {
+            probe discarded = probes[i];
+            if(probes[i].done) {
+                discarded = final_hop[i];
+                final_hop[i] = probes[i];
+                final_hop[i].mtu = discarded.mtu;
+                final_hop[i].mss = discarded.mss;
+                if(discarded.err_str[0])
+                    memcpy(final_hop[i].err_str, discarded.err_str, sizeof(discarded.err_str));
+            }
+            free(discarded.ext);
+            free(discarded.five_tuple);
+            free(discarded.proto_details);
+        }
+    } else {
+        for(unsigned int i = 0; i < num_probes; i++) {
+            print_probe(&probes[i]);
+            if(probes[i].sk > 0)
+                close(probes[i].sk);
+        }
+    }
+
+    free(probes);
+    probes = trace_probes;
+    num_probes = trace_num_probes;
+    first_hop = trace_first_hop;
+    data_len = trace_data_len;
+    extra_ping = EXTRA_PING_NONE;
+}
+
 static void poll_callback(int fd, int revents) 
 {
     ops->recv_probe(fd, revents);
@@ -1075,8 +1113,6 @@ int main(int argc, char *argv[])
         ex_error("QUIC packets must have at least %d bytes payload\n", MIN_DATA_LEN_QUIC); 
   #endif
 
-    saved_max_hops = max_hops;
-    saved_first_hop = first_hop;
     saved_sim_probes = sim_probes;
     
     print_header();
@@ -1092,21 +1128,6 @@ int main(int argc, char *argv[])
     tr_via_additional_raw_icmp_socket = 1;
     use_additional_raw_icmp_socket = 1;
 #endif
-
-    // In tcpinsession mode, we need to replace the destination with the initial ping.
-    // We need to do this because even thiough receiver should ack an out-of-order segment immediately,
-    // in practice that doesn't always hold. So three probes reaching the destination can produce two acks, for example.
-    // To solve this, we replace the destination with a sequential initial ping, so that the receiver will ack the initial ping probes separately
-    if(strcmp(module, "tcpinsession") == 0) {
-        max_hops = 255;
-        first_hop = 255;
-        sim_probes = 1;
-        tcpinsession_print_allowed = 0;
-        
-        tcpinsession_destination_probes = calloc(probes_per_hop, sizeof(probe));
-        if(!tcpinsession_destination_probes)
-            error("calloc");
-    }
 
     num_probes = max_hops * probes_per_hop;
     probes = calloc(num_probes, sizeof(*probes));
@@ -1124,38 +1145,6 @@ int main(int argc, char *argv[])
        
     gettimeofday(&starttime, NULL);
 
-    // Only in this module we need to run an initial ping in the very same TCP session, see explanation above
-    if(strcmp(module, "tcpinsession") == 0) {
-        data_len = DEF_DATA_LEN_TCPINSESSION;
-        do_it();
-        
-        int start = 254 * probes_per_hop;
-        for(int idx = 0; idx < probes_per_hop; idx++)
-            memcpy(tcpinsession_destination_probes+idx, &probes[start+idx], sizeof(probe));
-        
-        if(last_probe == -1) // The destination did not reply with any TCP message back to our gaps
-            tcpinsession_print_allowed = 1;
-        
-        memset(probes, 0x0, sizeof(*probes)*num_probes); // Reset the content of all probes used so far
-
-        if(!mtudisc)
-            sim_probes = saved_sim_probes; // In case of mtudisc we still need to use 1 probe for the initial part of the algorithm
-
-        data_len = compute_data_len(packet_len); // After the pre-send, restore the probe size to whatever the user decided (or the default)
-        last_probe = -1;
-        max_hops = saved_max_hops;
-        first_hop = saved_first_hop;
-
-        num_probes = max_hops * probes_per_hop; // Recompute the max probes with the original value of "max_hops"
-
-        destination_reached = 0;
-      #ifdef __APPLE__
-        probe_semaphore = dispatch_semaphore_create(0);
-      #else
-        sem_init(&probe_semaphore, 0, 0);  // Ignore the destination probes at the moment
-      #endif
-    }
-    
     if(pthread_create(&printer_thr, NULL, printer, NULL) != 0)
         ex_error("printer thread creation failed");
 
@@ -1232,37 +1221,8 @@ int main(int argc, char *argv[])
 
     pthread_join(printer_thr, NULL);
 
-    if(!disable_extra_ping && destination_reached && ops->need_extra_ping && ops->need_extra_ping()) {
-        if(ops->setup_extra_ping() != 0)
-            error("error while setting up extra_ping");
-        
-        free(probes);
-        
-        extra_ping_ongoing = 1;
-        first_hop = 255;
-        max_hops = 255;
-        num_probes = max_hops * probes_per_hop;
-        probes = calloc(num_probes, sizeof(*probes));
-        if(!probes)
-            error("calloc");
-        
-        do_it();
+    run_extra_ping();
 
-        // Print the results of the extra ping
-        int start = (first_hop - 1) * probes_per_hop;
-        int end = num_probes;
-        for(int idx = start; idx < end; idx++) {
-        #ifdef __APPLE__
-            dispatch_semaphore_wait(probe_semaphore, DISPATCH_TIME_FOREVER);
-        #else
-            sem_wait(&probe_semaphore);
-        #endif
-        
-            probe* pb = &probes[idx];
-            print_probe(pb);
-        }
-    }
-    
     // Make extra-sure to not leave any FD open
     for(int i = 0; i < num_probes; i++)
         if(probes[i].sk > 0)
@@ -1313,12 +1273,12 @@ void print_probe(probe *pb)
         return;
         
     unsigned int idx = (pb - probes);
-    unsigned int ttl = idx / probes_per_hop + 1;
+    unsigned int ttl = ((extra_ping != EXTRA_PING_NONE) ? MAX_HOPS : idx / probes_per_hop + 1);
     unsigned int np = idx % probes_per_hop;
 
     if(np == 0) {
         printf("\n");
-        if(extra_ping_ongoing == 0)
+        if(extra_ping == EXTRA_PING_NONE)
             printf("%4u ", ttl);
         else
             printf("+%3u ", last_hop_reached);
@@ -1665,8 +1625,9 @@ probe* probe_by_src_and_dest(sockaddr_any* src, sockaddr_any* dest, int check_so
     return NULL;
 }
 
-static void do_it(void) 
+static void do_it(void)
 {
+    int sequential_extra_ping = (extra_ping == EXTRA_PING_SEQUENTIAL);
     int seconds = (int)send_secs;
     int microseconds = (send_secs-seconds)*1000000;
     
@@ -1694,7 +1655,7 @@ static void do_it(void)
         for(n = start; n < end && exit_please == 0; n++) {
             // Remember last probe for modules that cannot print immediately (currently only tcpinsession)
             // So in case max_consecutive_hop_failures is reached, we can still print the results
-            if(strcmp(module, "tcpinsession") == 0)
+            if(!sequential_extra_ping && strcmp(module, "tcpinsession") == 0)
                 last_probe = (n / probes_per_hop + 1) * probes_per_hop;
 
             if(overall_timeout > 0) {
@@ -1702,7 +1663,7 @@ static void do_it(void)
                 gettimeofday(&currtime, NULL);
                 
                 if(currtime.tv_sec-starttime.tv_sec >= overall_timeout) {
-                    if(n < end) {
+                    if(!sequential_extra_ping) {
                         for(int p = start; p < end; ++p) {
                             probes[p].exit_please = 1;
                             #ifdef __APPLE__
@@ -1729,7 +1690,12 @@ static void do_it(void)
                 }
             }
             
-            if(!ping_mode && mtudisc && sim_probes == 1 && pb->err_str[0]) {
+            if(sequential_extra_ping && pb->done) {
+                start++;
+                continue;
+            }
+
+            if(!sequential_extra_ping && !ping_mode && mtudisc && sim_probes == 1 && pb->err_str[0]) {
                 destination_reached = 0; // Any unreachability means we didn't get to destination!
                 int mtu_value = atoi(pb->err_str+2);
                 if(strlen(pb->err_str) > 2 && overall_mtu >= mtu_value) {
@@ -1792,9 +1758,6 @@ static void do_it(void)
                         #endif
                         }
                         
-                        if(strcmp(module, "tcpinsession") == 0)
-                            destination_reached = 0; // Reset the destination reached flag set to 1 by the initial ping loop
-                        
                         exit_please = 1;
                     }                    
                     
@@ -1811,7 +1774,7 @@ static void do_it(void)
             if(!pb->send_time && timercmp(&currtime, &next_probe_send_time, >=))  {
                 int ttl;
                 
-                ttl = n / probes_per_hop + 1;
+                ttl = ((extra_ping != EXTRA_PING_NONE) ? MAX_HOPS : n / probes_per_hop + 1);
 
                 gettimeofday(&pb->starttime, NULL);
                 pb->mss = 0;
@@ -1835,6 +1798,9 @@ static void do_it(void)
 
             num++;
             
+            if(sequential_extra_ping)
+                break; // Wait for this probe's ACK or timeout before sending the next.
+
             if(ping_mode && send_secs > 0) { // if we are high frequency
                 if(probe_just_sent > 0)
                     break;

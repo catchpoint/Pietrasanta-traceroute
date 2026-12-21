@@ -494,13 +494,15 @@ int compare_desc(const void* a, const void* b)
 }
 
 // find_probe_from_sack is what decides which ttl reached the destination.
-// The intial ping does not infer that, because its probe are sent with ttl=255 
+// It matches the sequence number in the sack to the probe that reached the destination.
+// The sequential ping does not infer that, because its probes are sent with ttl=255
 // 
-// Once the ttl is known, the replies found in the initial ping will be used for the actual print at the right line.
+// Once the ttl is known, the replies found in the sequential ping will be used for the actual print at the right hop line.
 // That's why even if we receive less acks than the number of probes (e.g. due to delayed/cumulative acks), we can still print the results.
-// Note that this function is needed because we need to assign a reply to a probe that actually hit the destination,
-// and this can be recognized by the fact that the sequence number saved into the probe structure is within the sack interval carried by the ack
-// And moreover note that this function is also used by the initial ping
+// Note that this function is needed because we have to assign a reply to a probe that actually hit the destination.
+// and this can be recognized by the fact that the sequence number saved into the probe structure is within the sack interval carried by the ack.
+// This is particularly important if there are silent intemerdiate hops, because when an ACK comes back we could assign it to the wrong hop, shorting the path.
+// This function is also needed by the sequential ping because it prevents a late ack from being matched with the next probe during the sequential destination ping.
 static probe* find_probe_from_sack(struct tcphdr* tcp)
 {
     const uint8_t* ptr = (const uint8_t*)(tcp + 1);
@@ -756,6 +758,24 @@ static probe* tcpinsession_handle_raw_icmp_packet(char* bufp, uint16_t* overhead
     return pb;
 }
 
+static enum extra_ping_mode tcpinsession_need_extra_ping(void)
+{
+    // Only replace if a hop got a response during the trace
+    for(int i = last_probe - probes_per_hop; i < last_probe; i++) {
+        if(probes[i].tcpinsession_destination_reply)
+            return EXTRA_PING_SEQUENTIAL;
+    }
+
+    // If we did not hit the destination at all, do not do anything
+    return EXTRA_PING_NONE;
+}
+
+static int tcpinsession_setup_extra_ping(void)
+{
+    *length_p = DEF_DATA_LEN_TCPINSESSION;
+    return 0;
+}
+
 static void tcpinsession_close()
 {
     tcpinsession_print_allowed = 1;
@@ -780,6 +800,8 @@ static tr_module tcpinsession_ops = {
     .options = tcp_options,
     .is_raw_icmp_sk = tcpinsession_is_raw_icmp_sk,
     .handle_raw_icmp_packet = tcpinsession_handle_raw_icmp_packet,
+    .need_extra_ping = tcpinsession_need_extra_ping,
+    .setup_extra_ping = tcpinsession_setup_extra_ping,
     .close = tcpinsession_close
 };
 

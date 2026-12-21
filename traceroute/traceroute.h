@@ -115,6 +115,12 @@ struct sack_blocks_struct {
 
 typedef struct sack_blocks_struct sack_blocks;
 
+enum extra_ping_mode {
+    EXTRA_PING_NONE,
+    EXTRA_PING_PARALLEL,
+    EXTRA_PING_SEQUENTIAL
+};
+
 struct tr_module_struct {
     struct tr_module_struct *next;
     const char *name;
@@ -127,7 +133,7 @@ struct tr_module_struct {
     void(*close)();
     int (*is_raw_icmp_sk)(int sk);
     probe* (*handle_raw_icmp_packet)(char* bufp, uint16_t* overhead, struct msghdr* response_get, struct msghdr* ret);
-    int (*need_extra_ping)(void);
+    enum extra_ping_mode (*need_extra_ping)(void);
     int (*setup_extra_ping)(void);
 };
 
@@ -136,6 +142,7 @@ typedef struct tr_module_struct tr_module;
 #define __TEXT(X)       #X
 #define _TEXT(X)        __TEXT(X)
 
+#define DEF_DATA_LEN_TCPINSESSION 33 // 20 TCP header + 12 options(NOP+NOP+TS) + 1 byte of payload(00)
 #define DEF_NUM_PROBES 3
 #define DEF_START_PORT    33434    /*  start for traditional udp method   */
 #define DEF_UDP_PORT    53    /*  dns   */
