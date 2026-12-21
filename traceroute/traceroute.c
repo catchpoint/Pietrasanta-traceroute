@@ -1663,6 +1663,7 @@ static void do_it(void)
                 gettimeofday(&currtime, NULL);
                 
                 if(currtime.tv_sec-starttime.tv_sec >= overall_timeout) {
+                    // If the final sequential ping is running, there is no more printer thread to wake-up
                     if(!sequential_extra_ping) {
                         for(int p = start; p < end; ++p) {
                             probes[p].exit_please = 1;
@@ -1772,9 +1773,7 @@ static void do_it(void)
             }
 
             if(!pb->send_time && timercmp(&currtime, &next_probe_send_time, >=))  {
-                int ttl;
-                
-                ttl = ((extra_ping != EXTRA_PING_NONE) ? MAX_HOPS : n / probes_per_hop + 1);
+                int ttl = (extra_ping != EXTRA_PING_NONE) ? MAX_HOPS : (n / probes_per_hop + 1);
 
                 gettimeofday(&pb->starttime, NULL);
                 pb->mss = 0;
