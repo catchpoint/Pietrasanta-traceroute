@@ -85,6 +85,7 @@ static CLIF_option tcp_options[] = {
     { 0, "ecmp", 0, "ECMP,", CLIF_set_flag, &ecmp, 0, 0 },
     { 0, "print-received-mss", 0, "Print the received MSS value from the SYN+ACK packet", CLIF_set_flag, &print_received_mss, 0, 0 },
     { 0, "print-five-tuple", 0, "Print the source IP address and port and the destination IP address and port in each hop", CLIF_set_flag, &print_five_tuple, 0, 0 },
+    { 0, "ongoing-print", 0, "Print intermediate hops as they complete without waiting destination to reply", CLIF_set_flag, &tcpinsession_print_allowed, 0, 0 },
     CLIF_END_OPTION
 };
 
@@ -565,7 +566,17 @@ static probe* find_probe_from_sack(struct tcphdr* tcp)
             close_tcp_session(sk[i]);
             close(raw_sk[i]);
         }
-        ex_error("%s%s", (handshake_printed > 0) ? "\n" : "", (sack_found == 0) ? "Missing SACK options" : "Unexpected overlap of SACK intervals");
+
+        char tmp[255];
+        if(sack_found == 0) {
+            if(tcpinsession_print_allowed == 0)
+                snprintf(tmp, sizeof(tmp), "Destination returned no SACK blocks — likely a seq/ack-rewriting middlebox/CGNAT on path; InSession cannot complete. Use -O ongoing-print to see intermediate hops");
+            else
+                snprintf(tmp, sizeof(tmp), "Destination returned no SACK blocks — likely a seq/ack-rewriting middlebox/CGNAT on path; InSession cannot complete, partial trace printed.");
+        } else {
+            snprintf(tmp, sizeof(tmp), "Unexpected overlap of SACK intervals");
+        }
+        ex_error("%s%s", (handshake_printed > 0) ? "\n" : "", tmp);
     }
     
     // just order them decreasing
@@ -778,10 +789,13 @@ static int tcpinsession_setup_extra_ping(void)
 
 static void tcpinsession_close()
 {
-    tcpinsession_print_allowed = 1;
-    int start = (first_hop - 1) * probes_per_hop;
-    for(int i = start; i < last_probe; i++)
-        print_probe(&probes[i]);
+    // If print was already permitted, do nothing because intermediate probes have already been printed. Otherwise, print all probes up to the last one.
+    if(tcpinsession_print_allowed == 0) {
+        tcpinsession_print_allowed = 1;
+        int start = (first_hop - 1) * probes_per_hop;
+        for(int i = start; i < last_probe; i++)
+            print_probe(&probes[i]);
+    }
     
     for(int i = 0; i < n_flows; i++) {
         close_tcp_session(sk[i]);

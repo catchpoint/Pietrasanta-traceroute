@@ -850,6 +850,14 @@ This method uses the connect() syscall to open the session with the destination,
 thus the content of /proc/sys/net/ipv4/* affects the flags and options sent during
 the TCP handshake.
 .P
+TCP InSession uses selective acknowledgment (SACK) blocks to match replies
+from the destination to individual probes. A carrier-grade NAT (CGNAT) that
+rewrites the TCP stream can hide the sequence gaps created by the probes.
+Even if the handshake negotiates SACK, the destination may then return an ACK
+without SACK blocks, causing TCP InSession to stop.
+.B \-O ongoing\-print
+lets you see intermediate hops in this case.
+.P
 Differently from other methods, 
 .I tcpinsession
 will show an additional first line containing the RTT related to the initial TCP handshake ("hand"), as well as the TCP info requested
@@ -885,6 +893,12 @@ option to discover multiple labeled paths within a single measurement run.
 .B print-five-tuple
 Print the source IP address and port and the destination IP address and port
 in each hop.
+.TP
+.B ongoing\-print
+Print hop results as probes complete. By default, TCP InSession waits until
+the trace finishes to print hop results. If a destination reply lacks SACK
+blocks, the trace still stops with an error, but any intermediate hops
+already printed remain visible.
 
 .SS udpinsession
 Opens a UDP session with the destination and sends UDP probes within that session.
