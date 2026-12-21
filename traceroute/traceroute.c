@@ -1664,7 +1664,7 @@ static void do_it(void)
                 
                 if(currtime.tv_sec-starttime.tv_sec >= overall_timeout) {
                     // If the final sequential ping is running, there is no more printer thread to wake-up
-                    if(!sequential_extra_ping) {
+                    if(n < end && !sequential_extra_ping) {
                         for(int p = start; p < end; ++p) {
                             probes[p].exit_please = 1;
                             #ifdef __APPLE__
