@@ -85,6 +85,7 @@ static CLIF_option tcp_options[] = {
     { 0, "ecmp", 0, "ECMP,", CLIF_set_flag, &ecmp, 0, 0 },
     { 0, "print-received-mss", 0, "Print the received MSS value from the SYN+ACK packet", CLIF_set_flag, &print_received_mss, 0, 0 },
     { 0, "print-five-tuple", 0, "Print the source IP address and port and the destination IP address and port in each hop", CLIF_set_flag, &print_five_tuple, 0, 0 },
+    { 0, "ongoing-print", 0, "Print intermediate hops as they complete without waiting destination to reply", CLIF_set_flag, &tcpinsession_print_allowed, 0, 0 },
     CLIF_END_OPTION
 };
 
@@ -494,13 +495,15 @@ int compare_desc(const void* a, const void* b)
 }
 
 // find_probe_from_sack is what decides which ttl reached the destination.
-// The intial ping does not infer that, because its probe are sent with ttl=255 
+// It matches the sequence number in the sack to the probe that reached the destination.
+// The sequential ping does not infer that, because its probes are sent with ttl=255
 // 
-// Once the ttl is known, the replies found in the initial ping will be used for the actual print at the right line.
+// Once the ttl is known, the replies found in the sequential ping will be used for the actual print at the right hop line.
 // That's why even if we receive less acks than the number of probes (e.g. due to delayed/cumulative acks), we can still print the results.
-// Note that this function is needed because we need to assign a reply to a probe that actually hit the destination,
-// and this can be recognized by the fact that the sequence number saved into the probe structure is within the sack interval carried by the ack
-// And moreover note that this function is also used by the initial ping
+// Note that this function is needed because we have to assign a reply to a probe that actually hit the destination.
+// and this can be recognized by the fact that the sequence number saved into the probe structure is within the sack interval carried by the ack.
+// This is particularly important if there are silent intemerdiate hops, because when an ACK comes back we could assign it to the wrong hop, shorting the path.
+// This function is also needed by the sequential ping because it prevents a late ack from being matched with the next probe during the sequential destination ping.
 static probe* find_probe_from_sack(struct tcphdr* tcp)
 {
     const uint8_t* ptr = (const uint8_t*)(tcp + 1);
@@ -563,7 +566,17 @@ static probe* find_probe_from_sack(struct tcphdr* tcp)
             close_tcp_session(sk[i]);
             close(raw_sk[i]);
         }
-        ex_error("%s%s", (handshake_printed > 0) ? "\n" : "", (sack_found == 0) ? "Missing SACK options" : "Unexpected overlap of SACK intervals");
+
+        char tmp[255];
+        if(sack_found == 0) {
+            if(tcpinsession_print_allowed == 0)
+                snprintf(tmp, sizeof(tmp), "Destination returned no SACK blocks — likely a seq/ack-rewriting middlebox/CGNAT on path; InSession cannot complete. Use -O ongoing-print to see intermediate hops");
+            else
+                snprintf(tmp, sizeof(tmp), "Destination returned no SACK blocks — likely a seq/ack-rewriting middlebox/CGNAT on path; InSession cannot complete, partial trace printed.");
+        } else {
+            snprintf(tmp, sizeof(tmp), "Unexpected overlap of SACK intervals");
+        }
+        ex_error("%s%s", (handshake_printed > 0) ? "\n" : "", tmp);
     }
     
     // just order them decreasing
@@ -756,12 +769,33 @@ static probe* tcpinsession_handle_raw_icmp_packet(char* bufp, uint16_t* overhead
     return pb;
 }
 
+static enum extra_ping_mode tcpinsession_need_extra_ping(void)
+{
+    // Only replace if a hop got a response during the trace
+    for(int i = last_probe - probes_per_hop; i < last_probe; i++) {
+        if(probes[i].tcpinsession_destination_reply)
+            return EXTRA_PING_SEQUENTIAL;
+    }
+
+    // If we did not hit the destination at all, do not do anything
+    return EXTRA_PING_NONE;
+}
+
+static int tcpinsession_setup_extra_ping(void)
+{
+    *length_p = DEF_DATA_LEN_TCPINSESSION;
+    return 0;
+}
+
 static void tcpinsession_close()
 {
-    tcpinsession_print_allowed = 1;
-    int start = (first_hop - 1) * probes_per_hop;
-    for(int i = start; i < last_probe; i++)
-        print_probe(&probes[i]);
+    // If print was already permitted, do nothing because intermediate probes have already been printed. Otherwise, print all probes up to the last one.
+    if(tcpinsession_print_allowed == 0) {
+        tcpinsession_print_allowed = 1;
+        int start = (first_hop - 1) * probes_per_hop;
+        for(int i = start; i < last_probe; i++)
+            print_probe(&probes[i]);
+    }
     
     for(int i = 0; i < n_flows; i++) {
         close_tcp_session(sk[i]);
@@ -780,6 +814,8 @@ static tr_module tcpinsession_ops = {
     .options = tcp_options,
     .is_raw_icmp_sk = tcpinsession_is_raw_icmp_sk,
     .handle_raw_icmp_packet = tcpinsession_handle_raw_icmp_packet,
+    .need_extra_ping = tcpinsession_need_extra_ping,
+    .setup_extra_ping = tcpinsession_setup_extra_ping,
     .close = tcpinsession_close
 };
 

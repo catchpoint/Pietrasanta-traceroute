@@ -1,3 +1,15 @@
+2026-12-21  Luca Sani  <luca.sani@logicmonitor.com> - 0.1.44
+    * TCP InSession: Move initial ping to end and integrate it with extra_ping system
+	* TCP InSession: Emit clearler diagnostic when destination does not return SACK blocks
+	* TCP InSession: Update man to document that TCP InSession is not expected to work behind CGNATs that rewrite the TCP stream
+	* TCP InSession: Allow intermediate print of probes without waiting destination to reply
+	
+2026-12-14  Luca Sani  <luca.sani@logicmonitor.com> - 0.1.43
+    * QUIC: Use a connection SCID to avoid parsing packets belonging to another connection on the same socket
+	* QUIC: Report the unsupported QUIC version in the output instead of the packet type (Q:U<version> instead of Q:U<packet_type>)
+	* QUIC: Ignore Handshake packets arriving before Initial packets
+	* QUIC: Add more debug information to the error message when decrypting a packet fails
+
 2026-12-02  Luca Sani  <luca.sani@logicmonitor.com> - 0.1.42
 	* Fix MPLS extension parsing in udpinsession by counting the UDP header inside the packet length, like tcpinsession
 

@@ -554,11 +554,11 @@ static void tcp_close()
         close(raw_icmp_sk);
 }
 
-int tcp_need_extra_ping()
+static enum extra_ping_mode tcp_need_extra_ping(void)
 {
     if(ecn_input_value > 0 && info && use_ecn)
-        return 1;
-    return 0;
+        return EXTRA_PING_PARALLEL;
+    return EXTRA_PING_NONE;
 }
 
 int tcp_setup_extra_ping()
